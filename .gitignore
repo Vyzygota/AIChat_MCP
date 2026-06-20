@@ -1,0 +1,15 @@
+# Pycache
+__pycache__/
+*.pyc
+
+# Local agent runtime files
+.agents/chat/
+.agents/logs/
+.agents/sandboxes/
+
+# Symlinks or duplicates for IDE configuration
+.agentskills/
+
+# Temp files
+*.tmp
+p2p_state.json
