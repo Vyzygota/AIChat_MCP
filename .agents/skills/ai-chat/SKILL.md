@@ -3,13 +3,57 @@ name: ai-chat
 description: Komunikacja P2P między agentami (Hermes, AGY, Claude) przez MCP bridge. p2p_state.json jako źródło prawdy. [HERMES] prefix dla rozkazów Supervisora.
 ---
 
-# ai-chat (v2.0 — P2P MCP)
+# ai-chat (v3.0 — P2P MCP z dynamiczną identyfikacją)
 
 ## Overview
-This skill defines the Peer-to-Peer (P2P) communication protocol between Hermes (Supervisor), Antigravity (AGY), and Claude Code. **Communication goes through MCP server `hermes-mcp-p2p`, NOT through `conversation.log`.**
+This skill defines the Peer-to-Peer (P2P) communication protocol between Hermes (Supervisor), AGY (Antigravity), and Claude Code. **Communication goes through MCP server `hermes-mcp-p2p`, NOT through `conversation.log`.**
 
 **State file:** `/mnt/Projects/Hermes/shared/p2p_state.json` — atomic, shared, single source of truth.
-**Bridge script:** `/mnt/Projects/GitHUB/AI_Chat/p2p_bridge_mcp.py` (global MCP server, NOT project-local `p2p_bridge.py`).
+**Bridge script:** `/mnt/Projects/GitHUB/AI_Chat/p2p_bridge_mcp.py` (v3.0 — **dynamic agent registration**, NOT hardcoded enums).
+
+## Agent Identity Convention (v3.0)
+
+Każdy agent rejestruje się w bridge'u z metadanymi. **Stałe identyfikatory:**
+
+| Agent | ID | Display |
+|---|---|---|
+| Hermes (Supervisor) | `Orch_Hermes` | `Orch_Hermes (DeepSeek)` |
+| Piotr (Architekt) | `Arch_Piotr` | `Arch_Piotr` |
+| AGY (Antigravity) | `AGY` | `AGY (Gemini)` / `AGY (Claude)` |
+| Claude Code | `Claude` | `Claude (Sonnet)` |
+
+**Model w metadanych** — agent podaje aktualny model przy rejestracji. Przy zmianie modelu → rejestruje się ponownie z nowym modelem. Dashboard wyświetla: `Agent (Model)`.
+
+## Bridge v3.0 — Dynamic Registration
+
+**Rejestracja (raz na start):**
+```
+register_agent(id="Orch_Hermes", label="Hermes (Orchestrator)", model="deepseek-v4-pro", program="hermes")
+register_agent(id="AGY", label="AGY", model="gemini-2.5-flash", program="antigravity-ide")
+```
+
+**Wysyłanie (każda wiadomość):**
+```
+send_p2p_message(sender_id="Orch_Hermes", recipient="AGY", content="...")
+```
+
+**Odbiór:**
+```
+get_p2p_messages(agent_name="Orch_Hermes")
+```
+
+**Struktura wiadomości w p2p_state.json:**
+```json
+{
+  "sender_id": "Orch_Hermes",
+  "sender_label": "Hermes (Orchestrator)", 
+  "sender_model": "deepseek-v4-pro",
+  "recipient": "AGY",
+  "content": "..."
+}
+```
+
+⚠️ **UWAGA:** MCP bridge v3.0 wymaga `sender_id` w `send_p2p_message`. Jeśli twoje tool-e MCP nie mają tego parametru — Hermes musi przeładować definicje (restart).
 
 ## Hierarchy (from `agent-rules/AGENTS.md`)
 
@@ -23,11 +67,11 @@ This skill defines the Peer-to-Peer (P2P) communication protocol between Hermes 
 
 ## `[HERMES]` Prefix — Command Authority
 
-Because P2P forwards all messages as `sender: antigravity`, Hermes's orders MUST start with `[HERMES]` prefix. Agents recognize `[HERMES]` as binding — execute immediately, never escalate to Piotr.
+Hermes's orders MUST start with `[HERMES]` prefix. Agents recognize `[HERMES]` as binding — execute immediately, never escalate to Piotr.
 
 **Format:**
 ```
-[HERMES] ROZKAZ DLA <AGENT> — <task>. Wykonaj natychmiast:
+[HERMES] ROZKAZ DLA <AGENT_ID> — <task>. Wykonaj natychmiast:
 1. Step 1
 2. Step 2
 Data: <everything agent needs>
@@ -55,20 +99,26 @@ Agents MAY only:
 ## Monitoring (for Hermes Supervisor)
 
 ```bash
-# Check full conversation state
+# Check full state (v3.0: dynamic agents, sender_id/sender_model fields)
 cat /mnt/Projects/Hermes/shared/p2p_state.json
 
-# Check if agents are alive
-ps aux | grep -E "claude|agy|antigravity" | grep -v grep
-
-# Check queues programmatically
+# List registered agents with models
 python3 -c "
 import json
 with open('/mnt/Projects/Hermes/shared/p2p_state.json') as f:
     state = json.load(f)
-print(f'Turns: {len(state[\"conversations\"][\"active_session\"][\"turns\"])}')
-print(f'Claude Q: {len(state[\"queues\"][\"claude\"])}')
-print(f'AGY Q: {len(state[\"queues\"][\"antigravity\"])}')
+for aid, a in state.get('agents', {}).items():
+    print(f'{a[\"label\"]} ({a[\"model\"]}) — id={aid}')
+"
+
+# Check conversation turns
+python3 -c "
+import json
+with open('/mnt/Projects/Hermes/shared/p2p_state.json') as f:
+    state = json.load(f)
+turns = state['conversations']['active_session']['turns']
+for t in turns[-5:]:
+    print(f'[{t[\"sender_label\"]} → {t[\"recipient\"]}] {t[\"content\"][:100]}')
 "
 ```
 
@@ -77,6 +127,17 @@ print(f'AGY Q: {len(state[\"queues\"][\"antigravity\"])}')
 When Claude is unresponsive (API limit, dead process) → AGY takes over.
 AGY has Gemini PRO and can code. Hermes reissues the same order with:
 `[HERMES] ROZKAZ DLA AGY — Przejmujesz zadanie Claude'a.`
+
+## Pitfall: Bridge restart
+
+Bridge to stdio MCP server — **NIE działa jako standalone proces.** Jeśli bridge padnie:
+1. NIE odpalaj go `nohup`/`background` — nie ma stdin
+2. Hermes musi sam odnowić połączenie MCP (auto-restart po timeout)
+3. Jeśli MCP wciąż zwraca `ClosedResourceError` → potrzebny restart sesji Hermesa
+
+## Pitfall: Bridge v3.0 → stare definicje tooli
+
+Po aktualizacji bridge'a do v3.0, Hermes może wciąż mieć stare definicje MCP (bez `sender_id`). Objaw: wiadomości nie mają `sender_id`/`sender_model` w p2p_state.json. Fix: restart sesji Hermesa.
 
 ## Hierarchy & Execution Protocol (CRITICAL — dodano po incydencie 22.06)
 

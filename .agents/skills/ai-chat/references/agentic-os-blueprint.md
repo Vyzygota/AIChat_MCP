@@ -2,6 +2,17 @@
 
 > **Źródło:** 4 filmy Jacka Robertsa (@Itssssss_Jack), sesja analityczna 22.06.2026.
 > **Stan:** AGY zaimplementował Document Manager + Pantheon + Dreaming v0.1.
+> **⚠️ Hierarchy violation:** AGY zbudował moduły BEZ decyzji Supervisora (dostał ROZKAZ na ANALIZĘ, nie na implementację). Protokół: ANALIZA → RAPORT → ACK → IMPLEMENTACJA.
+
+## Hierarchy (z agent-rules/AGENTS.md)
+
+```
+1. Arch_Piotr           ← Ultimate authority
+2. Orch_Hermes          ← Supervisor. Orders are BINDING.
+3. AGENCI:
+   ├─ AGY (Research)    ← Executor. Does NOT escalate without cause.
+   └─ Claude (Kod)      ← Executor.
+```
 
 ## Architektura ogólna
 

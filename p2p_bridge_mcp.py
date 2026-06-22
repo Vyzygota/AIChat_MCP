@@ -182,7 +182,7 @@ def register_agent(args):
     return {"content": [{"type": "text", "text": f"Agent '{agent_id}' ({label}) registered with model {model}."}]}
 
 def send_p2p_message(args):
-    sender_id = args.get("sender_id")
+    sender_id = args.get("sender_id", "Orch_Hermes")  # fallback do starego klienta
     recipient = args.get("recipient")
     content = args.get("content")
     project = args.get("project", "default")
