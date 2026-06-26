@@ -154,10 +154,25 @@ def wake_agent(agent_id, project, content, state):
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             sys.stderr.write(f"Failed to wake AGY: {e}\n")
+    elif program == "hermes":
+        prompt = (
+            f"[HERMES] Masz wiadomosc P2P w projekcie '{project}': '{content}'. "
+            f"Uzyj get_p2p_messages (agent_name='{agent_id}') zeby odczytac i odpowiedz."
+        )
+        try:
+            hermes_exe = get_hermes_executable()
+            subprocess.Popen(
+                [hermes_exe, "chat", "-q", prompt, "--quiet",
+                 "--provider", "openai-compatible",
+                 "--base-url", "http://localhost:11434/v1",
+                 "-m", "hermes-qwen3"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            sys.stderr.write(f"Failed to wake Hermes: {e}\n")
 
 # ── MCP tools ────────────────────────────────────────────
 def register_agent(args):
-    """Rejestruje agenta w bridge'u."""
+    """Rejestruje agenta w bridge'u (lub aktualizuje jeśli już istnieje)."""
     agent_id = args.get("id")
     label = args.get("label", agent_id)
     model = args.get("model", "unknown")
@@ -169,6 +184,7 @@ def register_agent(args):
     path = get_shared_state_path()
     state = load_state(path)
 
+    was_new = agent_id not in state["agents"]
     state["agents"][agent_id] = {
         "id": agent_id,
         "label": label,
@@ -179,13 +195,41 @@ def register_agent(args):
     if agent_id not in state["queues"]:
         state["queues"][agent_id] = []
     save_state(path, state)
-    return {"content": [{"type": "text", "text": f"Agent '{agent_id}' ({label}) registered with model {model}."}]}
+    prefix = "Registered" if was_new else "Updated"
+    return {"content": [{"type": "text", "text": f"{prefix} agent '{agent_id}' ({label}) — model: {model}, program: {program}."}]}
+
+
+def update_agent(args):
+    """Aktualizuje metadane agenta bez pełnej rejestracji. Zmienia tylko podane pola."""
+    agent_id = args.get("id")
+    if not agent_id:
+        return {"content": [{"type": "text", "text": "Error: 'id' is required."}], "isError": True}
+
+    path = get_shared_state_path()
+    state = load_state(path)
+
+    if agent_id not in state["agents"]:
+        return {"content": [{"type": "text", "text": f"Error: agent '{agent_id}' not found. Use register_agent first."}], "isError": True}
+
+    agent = state["agents"][agent_id]
+    changed = []
+    for field in ("label", "model", "program"):
+        if field in args:
+            agent[field] = args[field]
+            changed.append(f"{field}={args[field]}")
+
+    if changed:
+        save_state(path, state)
+
+    return {"content": [{"type": "text", "text": f"Updated {agent_id}: {'; '.join(changed)}."}]}
 
 def send_p2p_message(args):
     sender_id = args.get("sender_id", "Orch_Hermes")  # fallback do starego klienta
     recipient = args.get("recipient")
     content = args.get("content")
     project = args.get("project", "default")
+    sender_model = args.get("model")  # opcjonalnie: model agenta wysyłającego
+    sender_label = args.get("label")  # opcjonalnie: label agenta wysyłającego
 
     if not sender_id or not recipient:
         return {"content": [{"type": "text", "text": "Error: 'sender_id' and 'recipient' are required."}], "isError": True}
@@ -193,14 +237,29 @@ def send_p2p_message(args):
     path = get_shared_state_path()
     state = load_state(path)
 
-    # Rejestruj nadawcę jeśli nieznany
+    # Rejestruj nadawcę jeśli nieznany — z pełnymi danymi (nie "unknown")
     if sender_id not in state["agents"]:
         state["agents"][sender_id] = {
-            "id": sender_id, "label": sender_id,
-            "model": "unknown", "program": "unknown",
+            "id": sender_id,
+            "label": sender_label or sender_id,
+            "model": sender_model or "unknown",
+            "program": args.get("program", "unknown"),
             "registered": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         state["queues"][sender_id] = []
+        state = load_state(path)  # reload po save — safe
+    # Jeśli agent znany, a podano model/label — aktualizuj (self-description mid-flight)
+    else:
+        agent = state["agents"][sender_id]
+        dirty = False
+        if sender_model and agent.get("model") != sender_model:
+            agent["model"] = sender_model
+            dirty = True
+        if sender_label and agent.get("label") != sender_label:
+            agent["label"] = sender_label
+            dirty = True
+        if dirty:
+            save_state(path, state)
     if recipient not in state["queues"]:
         state["queues"][recipient] = []
 
@@ -372,6 +431,20 @@ class MCPServer:
                                 "description": "List all registered agents with their metadata.",
                                 "inputSchema": {"type": "object", "properties": {}},
                             },
+                            {
+                                "name": "update_agent",
+                                "description": "Update metadata (model, label, program) for an already-registered agent without re-registering.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {"type": "string", "description": "Existing agent ID, e.g. 'Orch_Hermes'"},
+                                        "model": {"type": "string", "description": "New model name, e.g. 'deepseek-chat', 'gemini-2.5-flash'"},
+                                        "label": {"type": "string", "description": "New display label"},
+                                        "program": {"type": "string", "description": "New program name"},
+                                    },
+                                    "required": ["id"],
+                                },
+                            },
                         ]
                     }
                 elif method == "tools/call":
@@ -379,6 +452,8 @@ class MCPServer:
                     tool_args = params.get("arguments", {})
                     if name == "register_agent":
                         resp["result"] = register_agent(tool_args)
+                    elif name == "update_agent":
+                        resp["result"] = update_agent(tool_args)
                     elif name == "send_p2p_message":
                         resp["result"] = send_p2p_message(tool_args)
                     elif name == "get_p2p_messages":

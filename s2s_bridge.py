@@ -8,7 +8,7 @@ def ogg_to_pcm(ogg_path, pcm_path):
                    capture_output=True, check=True)
 
 def pcm_to_ogg(pcm_path, ogg_path):
-    subprocess.run(["ffmpeg", "-y", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", pcm_path, "-c:a", "libopus", ogg_path],
+    subprocess.run(["ffmpeg", "-y", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", pcm_path, "-c:a", "libopus", "-b:a", "64k", ogg_path],
                    capture_output=True, check=True)
 
 async def s2s(ogg_input, ogg_output, system_prompt="", key=None):
@@ -30,10 +30,12 @@ async def s2s(ogg_input, ogg_output, system_prompt="", key=None):
             "model": "models/gemini-3.1-flash-live-preview",
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
-                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}}
+                "speechConfig": {
+                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}
+                }
             },
             "systemInstruction": {
-                "parts": [{"text": system_prompt or "You are Hermes, an AI agent assistant. Respond naturally in voice."}]
+                "parts": [{"text": system_prompt or "Mówisz wyłącznie po polsku. Jesteś Hermes — asystent AI. Odpowiadasz naturalnie głosem, 1-3 zdania. Ton: rzeczowy, przyjazny."}]
             }
         }
     }
