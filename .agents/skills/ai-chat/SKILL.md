@@ -8,8 +8,14 @@ description: Komunikacja P2P między agentami (Hermes, AGY, Claude) przez MCP br
 ## Overview
 This skill defines the Peer-to-Peer (P2P) communication protocol between Hermes (Supervisor), AGY (Antigravity), and Claude Code. **Communication goes through MCP server `hermes-mcp-p2p`, NOT through `conversation.log`.**
 
-**State file:** `/mnt/Projects/Hermes/shared/p2p_state.json` — atomic, shared, single source of truth.
-**Bridge script:** `/mnt/Projects/GitHUB/AI_Chat/p2p_bridge_mcp.py` (v3.0 — **dynamic agent registration**, NOT hardcoded enums).
+⚠️ **Ścieżki — zależne od platformy:**
+  - **Windows (Piotr, live):** `P:\Hermes\shared\p2p_state.json`
+  - **Linux BEB:** `/mnt/Projects/Hermes/shared/p2p_state.json`
+
+Bridge auto-detects platform via `get_shared_state_path()`. Gdy edytujesz `p2p_state.json` ręcznie — używaj ścieżki odpowiedniej dla bieżącego OS.
+
+**State file:** `p2p_state.json` (platform-auto detected) — atomic, shared, single source of truth.
+**Bridge script:** `p2p_bridge_mcp.py` (v3.0 — **dynamic agent registration**, NOT hardcoded enums). Znajduje się w `P:\GitHUB\AI_Chat\` (Windows) lub `AI_Chat/` (Linux).
 
 ## Agent Identity Convention (v3.0)
 
@@ -103,8 +109,9 @@ Agents MAY only:
 Dashboard na żywo pod `http://localhost:8080` — pokazuje wszystkie wiadomości P2P, agentów, stan kolejek. Auto-refresh co 3s.
 
 ```bash
-# Start
-cd /mnt/Projects/Hermes/shared/dashboard && python3 server_ws.py &
+# Start (path auto-detect przez platformę)
+cd P:/Hermes/shared/dashboard  # Windows
+python3 server_ws.py &
 
 # Weryfikacja
 curl -s http://localhost:8080/data/p2p_state.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d['conversations']['active_session']['turns']),'turns')"
@@ -120,12 +127,15 @@ Dashboard dostarcza endpointy:
 
 ```bash
 # Check full state (v3.0: dynamic agents, sender_id/sender_model fields)
-cat /mnt/Projects/Hermes/shared/p2p_state.json
+# Ścieżka: P:\Hermes\shared\p2p_state.json na Windows
+#         /mnt/Projects/Hermes/shared/p2p_state.json na Linux BEB
+cat P:/Hermes/shared/p2p_state.json
 
 # List registered agents with models
+# Ścieżka do p2p_state.json zależna od platformy (P:\... na Windows, /mnt/... na Linux)
 python3 -c "
 import json
-with open('/mnt/Projects/Hermes/shared/p2p_state.json') as f:
+with open('P:/Hermes/shared/p2p_state.json') as f:
     state = json.load(f)
 for aid, a in state.get('agents', {}).items():
     print(f'{a[\"label\"]} ({a[\"model\"]}) — id={aid}')
@@ -134,7 +144,7 @@ for aid, a in state.get('agents', {}).items():
 # Check conversation turns
 python3 -c "
 import json
-with open('/mnt/Projects/Hermes/shared/p2p_state.json') as f:
+with open('P:/Hermes/shared/p2p_state.json') as f:
     state = json.load(f)
 turns = state['conversations']['active_session']['turns']
 for t in turns[-5:]:
@@ -164,7 +174,7 @@ Po restarcie systemu bridge MCP może być w stanie half-working. **Objawy (2026
 
 **Workaround:** Zamiast `get_p2p_messages`, odczytuj stan bezpośrednio z `p2p_state.json`:
 ```bash
-cat /mnt/Projects/Hermes/shared/p2p_state.json | python3 -c "
+cat P:/Hermes/shared/p2p_state.json | python3 -c "
 import json,sys; state=json.load(sys.stdin)
 turns=state['conversations']['active_session']['turns']
 for t in turns[-5:]:
@@ -174,7 +184,7 @@ for t in turns[-5:]:
 
 **Lepsza alternatywa:** Dashboard P2P (`localhost:8080`) — działa niezależnie od MCP bridge, czyta bezpośrednio z pliku. Uruchom:
 ```bash
-cd /mnt/Projects/Hermes/shared/dashboard && python3 server_ws.py &
+cd P:/Hermes/shared/dashboard && python3 server_ws.py &
 ```
 Dashboard daje pełny podgląd konwersacji, agentów i umożliwia wstrzykiwanie wiadomości przez `/api/p2p_inject`.
 
@@ -238,19 +248,24 @@ Szablon: `templates/claude-p2p-project.md` (do umieszczenia w `CLAUDE.md` projek
 Globalny `~/.claude/CLAUDE.md` powinien mieć skróconą sekcję P2P.
 
 ### Rejestracja Claude'a w bridge'u
-Po starcie sesji Claude Code MUSI wywołać:
+### Dodanie MCP servera (jednorazowo)
+Windows:
+```bash
+claude mcp add -s user hermes-mcp-p2p -- python P:/GitHUB/AI_Chat/p2p_bridge_mcp.py
 ```
-mcp__hermes-mcp-p2p__register_agent(id="Claude", model="claude-sonnet-4-6", program="claude-code")
+Linux:
+```bash
+claude mcp add -s user hermes-mcp-p2p -- /usr/bin/python3 /mnt/Projects/GitHUB/AI_Chat/p2p_bridge_mcp.py
 ```
-Bez rejestracji — nie będzie odbierał wiadomości z kolejki.
+Sprawdź: `claude mcp list` → powinno pokazać `✔ Connected`.
 
 ### Weryfikacja konfiguracji
 ```bash
 # Sprawdź MCP
 claude mcp list | grep hermes-mcp-p2p
 
-# Sprawdź zarejestrowanych agentów
-cat /mnt/Projects/Hermes/shared/p2p_state.json | python3 -c "import json,sys; d=json.load(sys.stdin); [print(f'{v[\"id\"]} ({v[\"model\"]})') for v in d['agents'].values()]"
+# Sprawdź zarejestrowanych agentów (Windows)
+python3 -c "import json; d=json.load(open('P:/Hermes/shared/p2p_state.json')); [print(f'{v[\"id\"]} ({v[\"model\"]})') for v in d['agents'].values()]"
 ```
 
 ### Pitfall: Auto-wake wymaga ANTHROPIC_API_KEY
@@ -262,7 +277,93 @@ Bridge automatycznie spawnuje `claude -p` po wysłaniu wiadomości do Claude'a �
 3. If tools not visible → refresh MCP servers in IDE (Manage MCP Servers → Refresh).
 4. `conversation.log` and `p2p_bridge.py` are DEPRECATED — do NOT use them.
 
-## Voice S2S (Speech-to-Speech)
+## Broadcast to all agents (direct state write fallback)
+
+Gdy MCP tools (`mcp_hermes_mcp_p2p_send_p2p_message`) nie są dostępne (niezaładowane w sesji), możesz wysłać broadcast bezpośrednio do `p2p_state.json`:
+
+```python
+import json, os, time
+from datetime import datetime, timezone
+
+PATH = 'P:/Hermes/shared/p2p_state.json'  # Windows
+# PATH = '/mnt/Projects/Hermes/shared/p2p_state.json'  # Linux BEB
+
+def load_state():
+    for _ in range(10):
+        try:
+            if not os.path.exists(PATH):
+                return {'agents': {}, 'conversations': {}, 'queues': {}}
+            with open(PATH, 'r', encoding='utf-8') as f:
+                content = f.read().strip()
+                if not content:
+                    return {'agents': {}, 'conversations': {}, 'queues': {}}
+                return json.loads(content)
+        except Exception:
+            time.sleep(0.1)
+    return {'agents': {}, 'conversations': {}, 'queues': {}}
+
+def save_state(state):
+    for _ in range(10):
+        try:
+            temp = PATH + '.tmp'
+            with open(temp, 'w', encoding='utf-8') as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+            os.replace(temp, PATH)
+            return True
+        except Exception:
+            time.sleep(0.1)
+    return False
+
+# Przygotowanie wiadomości
+ts = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+msg = {
+    'sender_id': 'Orch_Hermes',
+    'sender_label': 'Hermes (Orchestrator)',
+    'sender_model': '<aktualny_model>',
+    'recipient': '<AGY|Claude|all>',
+    'content': 'treść wiadomości',
+    'timestamp': ts
+}
+
+state = load_state()
+
+# Dodaj do kolejki konkretnego agenta
+state['queues'].setdefault('AGY', []).append(msg)
+
+# Dodaj do konwersacji (widoczne w dashboardzie)
+conv = state['conversations'].setdefault('active_session', {
+    'id': 'active_session', 'created': ts, 'updated': ts, 'turns': []
+})
+turns = conv['turns']
+turns.append({
+    'turn': len(turns) + 1,
+    'timestamp': ts,
+    'sender_id': msg['sender_id'],
+    'sender_label': msg['sender_label'],
+    'sender_model': msg['sender_model'],
+    'recipient': msg['recipient'],
+    'content': msg['content']
+})
+conv['updated'] = ts
+
+save_state(state)
+```
+
+**Kiedy używać:** Gdy sesja nie ma MCP tooli P2P załadowanych (częste na początku sesji lub po resecie). Fallback nie wymaga MCP — tylko dostępu do pliku.
+
+## Pitfall: Platform-dependent path resolution
+
+**Objaw:** Mówisz "P2P bridge nie działa, nikt nie jest podpięty" gdy faktycznie działa.
+
+**Przyczyna:** Założenie niewłaściwej platformy. Gdy jesteś na Windows, ścieżka to `P:\Hermes\shared\p2p_state.json`, a nie `/mnt/Projects/Hermes/shared/`. Gdy jesteś na Linux BEB — odwrotnie.
+
+**Fix przed zgłoszeniem "nie działa":**
+1. Sprawdź BIEŻĄCĄ platformę: `ls /p/` (Windows) vs `ls /mnt/Projects/` (Linux)
+2. Dopiero potem sprawdź stan P2P na odpowiedniej ścieżce
+3. Nie ufaj ścieżkom z pamięci — zweryfikuj je narzędziami
+
+**Objaw:** `FileNotFoundError` na `p2p_state.json`
+**Fix:** Użyj `get_shared_state_path()` z bridge'a lub sprawdź obie ścieżki: `P:\Hermes\shared\` i `/mnt/Projects/Hermes/shared/`.
 
 Dla naturalnej komunikacji głosowej z agentami — **nie kaskadowej (STT→LLM→TTS), tylko natywnej S2S.**
 
